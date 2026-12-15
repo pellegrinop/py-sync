@@ -167,7 +167,7 @@ export class FtpTransfer {
             await this.client.downloadTo(temporary, remote);
             const existing = await statIfExists(local);
             if (existing?.isFile()) {
-                await chmod(temporary, existing.mode & 0o7777);
+                await chmod(temporary, existing.mode & 0o777);
             }
             await rename(temporary, local);
             this.log('Downloaded ' + remote + ' → ' + local);
