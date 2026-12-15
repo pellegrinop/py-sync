@@ -1,13 +1,14 @@
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
-import subprocess
+import ftplib
 import time
 import os
+import posixpath
 import argparse
-import tempfile
 import difflib
 import json
 import fnmatch
+import ssl
 
 def load_config(config_path="sync_config.json"):
     """Load configuration from external JSON file"""
@@ -43,50 +44,137 @@ if IGNORE_PATTERNS:
     print(f"Loaded ignore patterns: {IGNORE_PATTERNS}")
 
 
-def test_ftp_connection(timeout=15):
-    "Test FTP connection using lftp."
-    
-    test_cmd = f"""
-    set net:max-retries 2;
-    set net:timeout {timeout};
-    ls {REMOTE_DIR};
-    bye
-    """
+DEFAULT_IDLE_TIMEOUT = 60
+FTP_OPERATION_ERRORS = ftplib.all_errors + (ValueError,)
+
+
+def connect_ftp(timeout=30):
+    ftp = ftplib.FTP_TLS(context=ssl.create_default_context())
     try:
-        result = subprocess.run([
-            "lftp", "-u", f"{FTP_USER},{FTP_PASS}", "-p", FTP_PORT, FTP_HOST,
-            "-e", test_cmd
-        ], capture_output=True, text=True, timeout=timeout + 5)
-    except FileNotFoundError:
-        print("❌ 'lftp' command not found. Please install 'lftp' and ensure it's in PATH.")
-        exit(1)
-    except subprocess.TimeoutExpired:
+        ftp.connect(FTP_HOST, int(FTP_PORT), timeout=timeout)
+        ftp.login(FTP_USER, FTP_PASS)
+        ftp.prot_p()
+        ftp.set_pasv(True)
+    except FTP_OPERATION_ERRORS:
+        ftp.close()
+        raise
+    return ftp
+
+
+def close_ftp(ftp):
+    try:
+        ftp.quit()
+    except ftplib.all_errors:
+        ftp.close()
+
+
+def test_ftp_connection(timeout=15):
+    """Test FTP credentials and access to the remote directory."""
+    ftp = None
+    try:
+        ftp = connect_ftp(timeout=timeout)
+        ftp.cwd(REMOTE_DIR)
+    except TimeoutError:
         print(f"❌ FTP connection timed out after {timeout} seconds when contacting {FTP_HOST}:{FTP_PORT}")
         exit(1)
-
-    if result.returncode != 0:
-        print(f"❌ FTP connection test failed (return code {result.returncode}).")
-        if result.stdout:
-            print("--- lftp stdout ---")
-            print(result.stdout.strip())
-        if result.stderr:
-            print("--- lftp stderr ---")
-            print(result.stderr.strip())
+    except FTP_OPERATION_ERRORS as error:
+        print(f"❌ FTP connection test failed: {error}")
         exit(1)
-    else:
-        print(f"✅ FTP connection to {FTP_HOST}:{FTP_PORT} OK. Remote dir: {REMOTE_DIR}")
+    finally:
+        if ftp is not None:
+            close_ftp(ftp)
+    print(f"✅ FTP connection to {FTP_HOST}:{FTP_PORT} OK. Remote dir: {REMOTE_DIR}")
 
 class FTPUploader(FileSystemEventHandler):
-    def __init__(self, check_conflicts=False):
+    def __init__(self, check_conflicts=False, idle_timeout=DEFAULT_IDLE_TIMEOUT):
         self.check_conflicts = check_conflicts
         self.session_overrides = {}  # Track files we've chosen to always override this session
+        self.idle_timeout = idle_timeout
+        self.last_used = None
+        self._ftp = None
+        self._login_dir = None
 
-    def run_lftp_cmd(self, lftp_commands):
-        """Execute lftp commands."""
-        return subprocess.run([
-            "lftp", "-u", f"{FTP_USER},{FTP_PASS}", "-p", FTP_PORT, FTP_HOST,
-            "-e", f"{lftp_commands}; bye"
-        ], capture_output=True, text=True)
+    def close(self):
+        ftp, self._ftp = self._ftp, None
+        self.last_used = None
+        if ftp is not None:
+            close_ftp(ftp)
+
+    def _get_connection(self):
+        if self._ftp is not None:
+            if time.monotonic() - self.last_used > self.idle_timeout:
+                self.close()
+            else:
+                try:
+                    self._ftp.voidcmd("NOOP")
+                except ftplib.all_errors:
+                    self.close()
+        if self._ftp is None:
+            self._ftp = connect_ftp()
+            self._login_dir = self._ftp.pwd()
+        return self._ftp
+
+    def _run_ftp(self, operation, *args):
+        for attempt in range(2):
+            try:
+                result = operation(self._get_connection(), *args)
+            except FTP_OPERATION_ERRORS:
+                self.close()
+                if attempt == 1:
+                    raise
+            else:
+                self.last_used = time.monotonic()
+                return result
+
+    def _remote_path(self, path):
+        return posixpath.join(self._login_dir, path)
+
+    def _make_dirs(self, ftp, path):
+        target = "/" if path.startswith("/") else self._login_dir
+        for component in path.split("/"):
+            if not component or component == ".":
+                continue
+            target = posixpath.join(target, component)
+            if component == "..":
+                continue
+            try:
+                ftp.mkd(target)
+            except ftplib.error_perm:
+                ftp.cwd(target)
+
+    def _delete_tree(self, ftp, path):
+        directory = self._remote_path(path)
+        ftp.cwd(directory)
+        try:
+            entries = ftp.nlst()
+        except ftplib.error_perm as error:
+            if not str(error).startswith("550"):
+                raise
+            entries = []
+        for entry in entries:
+            name = posixpath.basename(entry.rstrip("/"))
+            if not name or name in (".", ".."):
+                continue
+            child = posixpath.join(directory, name)
+            try:
+                ftp.delete(child)
+            except ftplib.error_perm:
+                self._delete_tree(ftp, child)
+        ftp.cwd(posixpath.dirname(directory))
+        ftp.rmd(directory)
+
+    def _delete_file(self, ftp, path):
+        ftp.delete(self._remote_path(path))
+
+    def _move(self, ftp, source, destination):
+        self._make_dirs(ftp, posixpath.dirname(destination))
+        ftp.rename(self._remote_path(source), self._remote_path(destination))
+
+    def _run_remote_change(self, operation, *paths):
+        try:
+            self._run_ftp(operation, *paths)
+        except FTP_OPERATION_ERRORS as error:
+            print(f"❌ FTP operation failed for {' → '.join(paths)}: {error}")
 
     def get_remote_paths(self, local_path):
         """Helper to get remote path and filename"""
@@ -95,7 +183,7 @@ class FTPUploader(FileSystemEventHandler):
         if rel_dir:
             remote_dir = os.path.join(REMOTE_DIR, rel_dir).replace("\\", "/")
         else:
-            remote_dir = REMOTE_DIR.rstrip("/")
+            remote_dir = REMOTE_DIR.rstrip("/") or REMOTE_DIR
         
         filename = os.path.basename(local_path)
         remote_full_path = os.path.join(REMOTE_DIR, rel_path).replace("\\", "/")
@@ -140,24 +228,14 @@ class FTPUploader(FileSystemEventHandler):
     
     def remote_file_exists(self, remote_path, filename):
         """Check if remote file exists"""
-        info_cmd = f"""
-        cd {remote_path};
-        ls;
-        bye
-        """
-        
-        result = subprocess.run([
-            "lftp", "-u", f"{FTP_USER},{FTP_PASS}", "-p", FTP_PORT, FTP_HOST,
-            "-e", info_cmd
-        ], capture_output=True, text=True)
-        
-        if result.returncode == 0:
-            lines = result.stdout.strip().split('\n')
-            for line in lines:
-                if filename in line:
-                    return True
-        
-        return False
+        def exists(ftp):
+            ftp.cwd(self._remote_path(remote_path))
+            return any(posixpath.basename(entry) == filename for entry in ftp.nlst())
+
+        try:
+            return self._run_ftp(exists)
+        except FTP_OPERATION_ERRORS:
+            return False
     
     def files_are_identical(self, local_path, remote_temp_path):
         """Compare two files to check if they are identical"""
@@ -176,29 +254,18 @@ class FTPUploader(FileSystemEventHandler):
         temp_filename = f"{name}_remote_temp{ext}"
         temp_path = os.path.join(local_dir, temp_filename)
         
-        download_cmd = f"""
-        set xfer:clobber on;
-        cd {remote_path};
-        get {filename} -o {temp_path};
-        bye
-        """
-        
-        result = subprocess.run([
-            "lftp", "-u", f"{FTP_USER},{FTP_PASS}", "-p", FTP_PORT, FTP_HOST,
-            "-e", download_cmd
-        ], capture_output=True, text=True)
-        
-        if result.returncode == 0:
-            if os.path.exists(temp_path) and os.path.getsize(temp_path) >= 0:
-                return temp_path
-            else:
-                if os.path.exists(temp_path):
-                    os.unlink(temp_path)
-                return None
-        else:
+        def download(ftp):
+            ftp.cwd(self._remote_path(remote_path))
+            with open(temp_path, "wb") as target:
+                ftp.retrbinary(f"RETR {filename}", target.write)
+
+        try:
+            self._run_ftp(download)
+        except FTP_OPERATION_ERRORS:
             if os.path.exists(temp_path):
                 os.unlink(temp_path)
             return None
+        return temp_path
     
     def show_file_diff(self, local_path, remote_temp_path, filename):
         """Show differences between local and remote files"""
@@ -293,7 +360,7 @@ class FTPUploader(FileSystemEventHandler):
         
         if event.is_directory:
             print(f"📁 Creating remote directory: {remote_full}")
-            self.run_lftp_cmd(f"mkdir -p {remote_full}")
+            self._run_remote_change(self._make_dirs, remote_full)
         else:
             self.on_modified(event)
 
@@ -305,10 +372,10 @@ class FTPUploader(FileSystemEventHandler):
             
         if event.is_directory:
             print(f"🗑️  Deleting remote directory: {remote_full}")
-            self.run_lftp_cmd(f"rm -r {remote_full}")
+            self._run_remote_change(self._delete_tree, remote_full)
         else:
             print(f"🗑️  Deleting remote file: {remote_full}")
-            self.run_lftp_cmd(f"rm {remote_full}")
+            self._run_remote_change(self._delete_file, remote_full)
 
     def on_moved(self, event):
         remote_dir_src, file_src, remote_full_src, rel_src = self.get_remote_paths(event.src_path)
@@ -323,7 +390,7 @@ class FTPUploader(FileSystemEventHandler):
         if src_ignored and not dest_ignored:
             # Creation at dest
             if event.is_directory:
-                self.run_lftp_cmd(f"mkdir -p {remote_full_dest}")
+                self._run_remote_change(self._make_dirs, remote_full_dest)
             else:
                 # We need to trigger an upload for the new path
                 from watchdog.events import FileModifiedEvent
@@ -333,15 +400,21 @@ class FTPUploader(FileSystemEventHandler):
         if not src_ignored and dest_ignored:
             # Deletion at src
             if event.is_directory:
-                self.run_lftp_cmd(f"rm -r {remote_full_src}")
+                self._run_remote_change(self._delete_tree, remote_full_src)
             else:
-                self.run_lftp_cmd(f"rm {remote_full_src}")
+                self._run_remote_change(self._delete_file, remote_full_src)
             return
             
         # Both not ignored: move
         print(f"🚚 Moving remote: {remote_full_src} -> {remote_full_dest}")
-        dest_parent = os.path.dirname(remote_full_dest)
-        self.run_lftp_cmd(f"mkdir -p {dest_parent}; mv {remote_full_src} {remote_full_dest}")
+        self._run_remote_change(self._move, remote_full_src, remote_full_dest)
+
+    def _upload(self, ftp, remote_dir, filename, local_path, create_dir=False):
+        if create_dir:
+            self._make_dirs(ftp, remote_dir)
+        ftp.cwd(self._remote_path(remote_dir))
+        with open(local_path, "rb") as source:
+            ftp.storbinary(f"STOR {filename}", source)
 
     def on_modified(self, event):
         if event.is_directory:
@@ -399,20 +472,16 @@ class FTPUploader(FileSystemEventHandler):
         # Proceed with upload (either no conflict check, no remote file, or user chose to upload)
         print(f"Uploading: {filename}")
         
-        # First, try to upload the file directly
-        upload_cmd = f"cd {remote_path}; put {event.src_path}"
-        result = self.run_lftp_cmd(upload_cmd)
-
-        # If upload failed, check if it's due to missing directory
-        if result.returncode != 0:
+        try:
+            self._run_ftp(self._upload, remote_path, filename, event.src_path)
+        except FTP_OPERATION_ERRORS:
             print(f"Upload failed, creating directory and retrying...")
-            create_and_upload_cmd = f"mkdir -p {remote_path}; cd {remote_path}; put {event.src_path}"
-            retry_result = self.run_lftp_cmd(create_and_upload_cmd)
-
-            if retry_result.returncode == 0:
-                print(f"✅ Successfully uploaded after creating directory: {filename}")
+            try:
+                self._run_ftp(self._upload, remote_path, filename, event.src_path, True)
+            except FTP_OPERATION_ERRORS as error:
+                print(f"❌ Failed to upload {filename}: {error}")
             else:
-                print(f"❌ Failed to upload {filename}: {retry_result.stderr}")
+                print(f"✅ Successfully uploaded after creating directory: {filename}")
         else:
             print(f"✅ Successfully uploaded: {filename}")
 
@@ -421,25 +490,32 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='FTP File Sync with Conflict Resolution')
     parser.add_argument('--check-conflicts', '-c', action='store_true',
                        help='Enable conflict resolution mode. When enabled, checks if remote files exist and shows differences before uploading.')
+    parser.add_argument('--idle-timeout', type=float, default=DEFAULT_IDLE_TIMEOUT,
+                       help='Reconnect on the next operation after this many idle seconds (default: %(default)s).')
     args = parser.parse_args()
     
     test_ftp_connection()
     
-    event_handler = FTPUploader(check_conflicts=args.check_conflicts)
+    event_handler = FTPUploader(check_conflicts=args.check_conflicts, idle_timeout=args.idle_timeout)
     observer = Observer()
     observer.schedule(event_handler, LOCAL_DIR, recursive=True)
     observer.start()
-    
-    if args.check_conflicts:
-        print("🔍 FTP sync started with conflict resolution enabled. Press Ctrl+C to stop.")
-        print("   When conflicts are detected, you'll be prompted to resolve them.")
-    else:
-        print("📁 FTP sync started (standard mode). Press Ctrl+C to stop.")
-        print("   Use --check-conflicts to enable conflict resolution.")
-    
+
     try:
+        if args.check_conflicts:
+            print("🔍 FTP sync started with conflict resolution enabled. Press Ctrl+C to stop.")
+            print("   When conflicts are detected, you'll be prompted to resolve them.")
+        else:
+            print("📁 FTP sync started (standard mode). Press Ctrl+C to stop.")
+            print("   Use --check-conflicts to enable conflict resolution.")
+
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        observer.stop()
-    observer.join()
+        pass
+    finally:
+        try:
+            observer.stop()
+            observer.join()
+        finally:
+            event_handler.close()
