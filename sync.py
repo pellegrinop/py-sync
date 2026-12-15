@@ -1,5 +1,5 @@
 from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
+from watchdog.events import FileModifiedEvent, FileSystemEventHandler
 import ftplib
 import time
 import os
@@ -8,7 +8,10 @@ import argparse
 import difflib
 import json
 import fnmatch
+import re
 import ssl
+
+from ftps import SessionReuseFTP_TLS
 
 def load_config(config_path="sync_config.json"):
     """Load configuration from external JSON file"""
@@ -49,7 +52,7 @@ FTP_OPERATION_ERRORS = ftplib.all_errors + (ValueError,)
 
 
 def connect_ftp(timeout=30):
-    ftp = ftplib.FTP_TLS(context=ssl.create_default_context())
+    ftp = SessionReuseFTP_TLS(context=ssl.create_default_context())
     try:
         ftp.connect(FTP_HOST, int(FTP_PORT), timeout=timeout)
         ftp.login(FTP_USER, FTP_PASS)
@@ -118,6 +121,9 @@ class FTPUploader(FileSystemEventHandler):
         for attempt in range(2):
             try:
                 result = operation(self._get_connection(), *args)
+            except FileNotFoundError:
+                self.last_used = time.monotonic()
+                raise
             except FTP_OPERATION_ERRORS:
                 self.close()
                 if attempt == 1:
@@ -142,8 +148,34 @@ class FTPUploader(FileSystemEventHandler):
             except ftplib.error_perm:
                 ftp.cwd(target)
 
+    def _listed_directories(self, ftp):
+        directories = set()
+
+        def add_directory(line):
+            # MLSD can report the target type of a symlink. Only trust Unix LIST directory entries.
+            match = re.fullmatch(
+                r"d[rwxstST-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+\d+\s+\S+\s+\d+\s+\S+ (.+)",
+                line,
+            )
+            if match:
+                directories.add(match.group(1))
+
+        ftp.retrlines("LIST", add_directory)
+        return directories
+
     def _delete_tree(self, ftp, path):
-        directory = self._remote_path(path)
+        directory = posixpath.normpath(self._remote_path(path))
+        if directory == "/":
+            return
+        parent = "/"
+        for component in directory.strip("/").split("/"):
+            ftp.cwd(parent)
+            if component not in self._listed_directories(ftp):
+                return
+            parent = posixpath.join(parent, component)
+        self._delete_listed_directory(ftp, directory)
+
+    def _delete_listed_directory(self, ftp, directory):
         ftp.cwd(directory)
         try:
             entries = ftp.nlst()
@@ -151,6 +183,7 @@ class FTPUploader(FileSystemEventHandler):
             if not str(error).startswith("550"):
                 raise
             entries = []
+        directories = self._listed_directories(ftp) if entries else set()
         for entry in entries:
             name = posixpath.basename(entry.rstrip("/"))
             if not name or name in (".", ".."):
@@ -159,20 +192,50 @@ class FTPUploader(FileSystemEventHandler):
             try:
                 ftp.delete(child)
             except ftplib.error_perm:
-                self._delete_tree(ftp, child)
+                if name not in directories:
+                    raise
+                self._delete_listed_directory(ftp, child)
         ftp.cwd(posixpath.dirname(directory))
         ftp.rmd(directory)
 
     def _delete_file(self, ftp, path):
         ftp.delete(self._remote_path(path))
 
-    def _move(self, ftp, source, destination):
+    def _move(self, ftp, source, destination, upload_if_missing=False):
         self._make_dirs(ftp, posixpath.dirname(destination))
-        ftp.rename(self._remote_path(source), self._remote_path(destination))
+        try:
+            ftp.rename(self._remote_path(source), self._remote_path(destination))
+        except ftplib.error_perm as error:
+            if not upload_if_missing or not str(error).startswith("550 "):
+                raise
+            parent, filename = posixpath.split(source)
+            if self._rename_source_exists(ftp, parent, filename):
+                raise
+            return False
+        return True
+
+    def _rename_source_exists(self, ftp, parent, filename):
+        try:
+            ftp.cwd(self._remote_path(parent))
+        except ftplib.error_perm as error:
+            if not str(error).startswith("550 "):
+                raise
+            ancestor, directory = posixpath.split(posixpath.normpath(parent))
+            if directory in ("", ".", "..") or self._rename_source_exists(ftp, ancestor, directory):
+                raise
+            return False
+        return self._listed_file_exists(ftp, filename)
+
+    def _file_exists(self, ftp, remote_path, filename):
+        ftp.cwd(self._remote_path(remote_path))
+        return self._listed_file_exists(ftp, filename)
+
+    def _listed_file_exists(self, ftp, filename):
+        return any(posixpath.basename(entry) == filename for entry in ftp.nlst())
 
     def _run_remote_change(self, operation, *paths):
         try:
-            self._run_ftp(operation, *paths)
+            return self._run_ftp(operation, *paths)
         except FTP_OPERATION_ERRORS as error:
             print(f"❌ FTP operation failed for {' → '.join(paths)}: {error}")
 
@@ -228,12 +291,8 @@ class FTPUploader(FileSystemEventHandler):
     
     def remote_file_exists(self, remote_path, filename):
         """Check if remote file exists"""
-        def exists(ftp):
-            ftp.cwd(self._remote_path(remote_path))
-            return any(posixpath.basename(entry) == filename for entry in ftp.nlst())
-
         try:
-            return self._run_ftp(exists)
+            return self._run_ftp(self._file_exists, remote_path, filename)
         except FTP_OPERATION_ERRORS:
             return False
     
@@ -379,6 +438,8 @@ class FTPUploader(FileSystemEventHandler):
 
     def on_moved(self, event):
         remote_dir_src, file_src, remote_full_src, rel_src = self.get_remote_paths(event.src_path)
+        if not event.is_directory and "_remote_temp" in file_src:
+            return
         remote_dir_dest, file_dest, remote_full_dest, rel_dest = self.get_remote_paths(event.dest_path)
         
         src_ignored = self.is_ignored(rel_src, file_src, event.src_path)
@@ -393,7 +454,6 @@ class FTPUploader(FileSystemEventHandler):
                 self._run_remote_change(self._make_dirs, remote_full_dest)
             else:
                 # We need to trigger an upload for the new path
-                from watchdog.events import FileModifiedEvent
                 self.on_modified(FileModifiedEvent(event.dest_path))
             return
 
@@ -407,14 +467,37 @@ class FTPUploader(FileSystemEventHandler):
             
         # Both not ignored: move
         print(f"🚚 Moving remote: {remote_full_src} -> {remote_full_dest}")
-        self._run_remote_change(self._move, remote_full_src, remote_full_dest)
+        move = self._move_file if not event.is_directory else self._move
+        if self._run_remote_change(move, remote_full_src, remote_full_dest) is False:
+            if not event.is_synthetic or self._run_remote_change(
+                self._file_exists, remote_dir_dest, file_dest
+            ) is False:
+                self.on_modified(FileModifiedEvent(event.dest_path))
 
-    def _upload(self, ftp, remote_dir, filename, local_path, create_dir=False):
+    def _move_file(self, ftp, source, destination):
+        return self._move(ftp, source, destination, upload_if_missing=True)
+
+    def _upload(self, ftp, remote_dir, filename, source, create_dir=False):
         if create_dir:
             self._make_dirs(ftp, remote_dir)
         ftp.cwd(self._remote_path(remote_dir))
+        source.seek(0)
+        ftp.storbinary(f"STOR {filename}", source)
+
+    def _upload_local_file(self, local_path, remote_path, filename):
         with open(local_path, "rb") as source:
-            ftp.storbinary(f"STOR {filename}", source)
+            try:
+                self._run_ftp(self._upload, remote_path, filename, source)
+            except FileNotFoundError:
+                raise
+            except FTP_OPERATION_ERRORS:
+                if not os.path.exists(local_path):
+                    return
+                print(f"Upload failed, creating directory and retrying...")
+                self._run_ftp(self._upload, remote_path, filename, source, True)
+                print(f"✅ Successfully uploaded after creating directory: {filename}")
+            else:
+                print(f"✅ Successfully uploaded: {filename}")
 
     def on_modified(self, event):
         if event.is_directory:
@@ -430,6 +513,9 @@ class FTPUploader(FileSystemEventHandler):
         # If the path matches ignore patterns, skip processing
         if self.is_ignored(rel_path, filename, event.src_path):
             print(f"Skipping ignored path: {rel_path}")
+            return
+
+        if not os.path.exists(event.src_path):
             return
 
         print(f"Processing: {rel_path} → {remote_path}/{filename}")
@@ -473,17 +559,11 @@ class FTPUploader(FileSystemEventHandler):
         print(f"Uploading: {filename}")
         
         try:
-            self._run_ftp(self._upload, remote_path, filename, event.src_path)
-        except FTP_OPERATION_ERRORS:
-            print(f"Upload failed, creating directory and retrying...")
-            try:
-                self._run_ftp(self._upload, remote_path, filename, event.src_path, True)
-            except FTP_OPERATION_ERRORS as error:
-                print(f"❌ Failed to upload {filename}: {error}")
-            else:
-                print(f"✅ Successfully uploaded after creating directory: {filename}")
-        else:
-            print(f"✅ Successfully uploaded: {filename}")
+            self._upload_local_file(event.src_path, remote_path, filename)
+        except FileNotFoundError:
+            return
+        except FTP_OPERATION_ERRORS as error:
+            print(f"❌ Failed to upload {filename}: {error}")
 
 if __name__ == "__main__":
     # Parse command line arguments
