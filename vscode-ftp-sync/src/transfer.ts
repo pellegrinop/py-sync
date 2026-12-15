@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import * as path from 'node:path';
 import { Writable } from 'node:stream';
@@ -165,6 +165,10 @@ export class FtpTransfer {
         const temporary = path.join(path.dirname(local), '.ftp-sync-' + randomUUID());
         try {
             await this.client.downloadTo(temporary, remote);
+            const existing = await statIfExists(local);
+            if (existing?.isFile()) {
+                await chmod(temporary, existing.mode & 0o7777);
+            }
             await rename(temporary, local);
             this.log('Downloaded ' + remote + ' → ' + local);
         } finally {

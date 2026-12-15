@@ -113,8 +113,14 @@ test('FTP integration: upload, list, preview, download, overwrite and delete', {
         assert.equal(await fs.readFile(path.join(destination, file), 'utf8'), 'updated');
         assert.equal((await fs.stat(path.join(destination, 'nested', 'empty'))).isDirectory(), true);
         await fs.writeFile(path.join(destination, file), 'stale');
+        if (process.platform !== 'win32') {
+            await fs.chmod(path.join(destination, file), 0o751);
+        }
         await transfer.downloadFile(file);
         assert.equal(await fs.readFile(path.join(destination, file), 'utf8'), 'updated');
+        if (process.platform !== 'win32') {
+            assert.equal((await fs.stat(path.join(destination, file))).mode & 0o777, 0o751);
+        }
         await transfer.delete(file, false);
         assert.deepEqual((await transfer.list('nested')).map(item => item.name), ['empty']);
         await transfer.delete('nested', true);
