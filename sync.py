@@ -438,6 +438,8 @@ class FTPUploader(FileSystemEventHandler):
 
     def on_moved(self, event):
         remote_dir_src, file_src, remote_full_src, rel_src = self.get_remote_paths(event.src_path)
+        if not event.is_directory and "_remote_temp" in file_src:
+            return
         remote_dir_dest, file_dest, remote_full_dest, rel_dest = self.get_remote_paths(event.dest_path)
         
         src_ignored = self.is_ignored(rel_src, file_src, event.src_path)
