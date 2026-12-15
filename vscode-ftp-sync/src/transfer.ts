@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import * as path from 'node:path';
 import { Writable } from 'node:stream';
 import { Client } from 'basic-ftp';
@@ -86,6 +87,7 @@ export class FtpTransfer {
                 user: config.user,
                 password: config.password,
                 secure: config.secure,
+                secureOptions: config.secure && !isIP(config.host) ? { servername: config.host } : undefined,
             });
             return await action(new FtpTransfer(client, root, config, log));
         } finally {

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
+const { Client } = require('basic-ftp');
 const { SaveDebouncer } = require('../out/debounce');
 const { FtpTransfer, ignoreMatcher, normalizeRemoteRoot, workspaceRelative } = require('../out/transfer');
 
@@ -32,6 +33,18 @@ test('default upload ignores protect workspace settings and project config', () 
     assert.equal(ignored('.vscode'), true);
     assert.equal(ignored('.vscode/settings.json'), true);
     assert.equal(ignored('.vscode/ftp-sync.json'), true);
+});
+
+test('passes TLS servername for FTPS hostnames, not for FTP or IP literals', async t => {
+    const access = t.mock.method(Client.prototype, 'access', async () => {});
+    for (const [host, secure, expected] of [
+        ['ftp.example.test', true, { servername: 'ftp.example.test' }],
+        ['ftp.example.test', false, undefined],
+        ['127.0.0.1', true, undefined],
+    ]) {
+        await FtpTransfer.run('.', { host, secure, ignore: [] }, () => {}, async () => {});
+        assert.deepEqual(access.mock.calls.at(-1).arguments[0].secureOptions, expected);
+    }
 });
 
 test('debounces rapid saves independently and does not overlap uploads of the same file', async () => {
