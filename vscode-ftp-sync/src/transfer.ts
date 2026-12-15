@@ -81,13 +81,14 @@ export class FtpTransfer {
     ): Promise<T> {
         const client = new Client();
         try {
+            const servername = config.host.replace(/\.$/, '');
             await client.access({
                 host: config.host,
                 port: config.port,
                 user: config.user,
                 password: config.password,
                 secure: config.secure,
-                secureOptions: config.secure && !isIP(config.host) ? { servername: config.host } : undefined,
+                secureOptions: config.secure && !isIP(servername) ? { servername } : undefined,
             });
             return await action(new FtpTransfer(client, root, config, log));
         } finally {

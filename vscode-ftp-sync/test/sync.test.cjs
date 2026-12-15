@@ -39,11 +39,14 @@ test('passes TLS servername for FTPS hostnames, not for FTP or IP literals', asy
     const access = t.mock.method(Client.prototype, 'access', async () => {});
     for (const [host, secure, expected] of [
         ['ftp.example.test', true, { servername: 'ftp.example.test' }],
+        ['ftp.example.test.', true, { servername: 'ftp.example.test' }],
         ['ftp.example.test', false, undefined],
         ['127.0.0.1', true, undefined],
     ]) {
         await FtpTransfer.run('.', { host, secure, ignore: [] }, () => {}, async () => {});
-        assert.deepEqual(access.mock.calls.at(-1).arguments[0].secureOptions, expected);
+        const options = access.mock.calls.at(-1).arguments[0];
+        assert.equal(options.host, host);
+        assert.deepEqual(options.secureOptions, expected);
     }
 });
 
