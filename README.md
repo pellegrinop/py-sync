@@ -114,6 +114,10 @@ When `--check-conflicts` is enabled:
 
 ---
 
+## VS Code FTP Sync
+
+The standalone [FTP Sync extension](vscode-ftp-sync/README.md) also works in Remote-SSH workspaces. In `vscode-ftp-sync/`, run `npm install && npm run compile` and `npx @vscode/vsce package`, then install the generated `.vsix` in VS Code.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.

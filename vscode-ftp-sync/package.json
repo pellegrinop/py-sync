@@ -1,0 +1,248 @@
+{
+  "name": "vscode-ftp-sync",
+  "displayName": "FTP Sync",
+  "description": "Sync a VS Code workspace with an FTP or FTPS server.",
+  "version": "0.1.0",
+  "publisher": "pellegrinop",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pellegrinop/py-sync.git",
+    "directory": "vscode-ftp-sync"
+  },
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p .",
+    "test": "npm run compile && node --test test/*.test.cjs"
+  },
+  "dependencies": {
+    "basic-ftp": "^6.2.6",
+    "minimatch": "^11.0.13"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "~1.96.0",
+    "typescript": "^5.9.0"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "ftpSync.initConfig",
+        "title": "Initialize Project Config",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.setPassword",
+        "title": "Set or Clear Stored Password",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.fullSyncOut",
+        "title": "Upload Workspace",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.fullSyncIn",
+        "title": "Download Workspace",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.uploadFile",
+        "title": "Upload File",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.downloadFile",
+        "title": "Download File",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.toggleSyncOnSave",
+        "title": "Toggle Sync on Save",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.refreshRemote",
+        "title": "Refresh Remote Explorer",
+        "category": "FTP Sync",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ftpSync.openRemote",
+        "title": "Open Remote File",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.downloadRemote",
+        "title": "Download",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.uploadRemote",
+        "title": "Upload / Overwrite",
+        "category": "FTP Sync"
+      },
+      {
+        "command": "ftpSync.deleteRemote",
+        "title": "Delete Remote",
+        "category": "FTP Sync"
+      }
+    ],
+    "configuration": {
+      "title": "FTP Sync",
+      "properties": {
+        "ftpSync.host": {
+          "type": "string",
+          "default": "",
+          "description": "FTP server hostname.",
+          "scope": "resource"
+        },
+        "ftpSync.port": {
+          "type": "integer",
+          "default": 21,
+          "description": "FTP server port.",
+          "scope": "resource",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "ftpSync.user": {
+          "type": "string",
+          "default": "anonymous",
+          "description": "FTP username.",
+          "scope": "resource"
+        },
+        "ftpSync.password": {
+          "type": "string",
+          "default": "",
+          "description": "Plaintext FTP password. Prefer FTP Sync: Set or Clear Stored Password.",
+          "scope": "resource"
+        },
+        "ftpSync.secure": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use explicit FTPS (FTP over TLS).",
+          "scope": "resource"
+        },
+        "ftpSync.remotePath": {
+          "type": "string",
+          "default": "/",
+          "description": "Absolute remote directory corresponding to the workspace root.",
+          "scope": "resource"
+        },
+        "ftpSync.ignore": {
+          "type": "array",
+          "default": [
+            "**/.git",
+            "**/node_modules",
+            ".vscode/**"
+          ],
+          "description": "Glob patterns for workspace-relative paths to skip on upload.",
+          "scope": "resource",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ftpSync.syncOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Upload saved files automatically.",
+          "scope": "resource"
+        }
+      }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "ftpSync.remoteExplorer",
+          "name": "FTP Sync: Remote Explorer",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "ftpSync.openRemote",
+          "when": "false"
+        },
+        {
+          "command": "ftpSync.downloadRemote",
+          "when": "false"
+        },
+        {
+          "command": "ftpSync.uploadRemote",
+          "when": "false"
+        },
+        {
+          "command": "ftpSync.deleteRemote",
+          "when": "false"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "ftpSync.uploadFile",
+          "when": "(resourceScheme == file || resourceScheme == vscode-remote) && !explorerResourceIsFolder",
+          "group": "ftpSync@1"
+        },
+        {
+          "command": "ftpSync.downloadFile",
+          "when": "(resourceScheme == file || resourceScheme == vscode-remote) && !explorerResourceIsFolder",
+          "group": "ftpSync@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "ftpSync.refreshRemote",
+          "when": "view == ftpSync.remoteExplorer",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ftpSync.openRemote",
+          "when": "view == ftpSync.remoteExplorer && viewItem =~ /^(ftpSyncFile)$/",
+          "group": "ftpSync@1"
+        },
+        {
+          "command": "ftpSync.downloadRemote",
+          "when": "view == ftpSync.remoteExplorer && viewItem =~ /^(ftpSyncFile|ftpSyncDirectory)$/",
+          "group": "ftpSync@2"
+        },
+        {
+          "command": "ftpSync.uploadRemote",
+          "when": "view == ftpSync.remoteExplorer && viewItem =~ /^(ftpSyncFile|ftpSyncDirectory)$/",
+          "group": "ftpSync@3"
+        },
+        {
+          "command": "ftpSync.deleteRemote",
+          "when": "view == ftpSync.remoteExplorer && viewItem =~ /^(ftpSyncFile|ftpSyncDirectory)$/",
+          "group": "ftpSync@4"
+        },
+        {
+          "command": "ftpSync.refreshRemote",
+          "when": "view == ftpSync.remoteExplorer && viewItem =~ /^(ftpSyncFile|ftpSyncDirectory|ftpSyncRoot)$/",
+          "group": "ftpSync@5"
+        }
+      ]
+    }
+  }
+}
