@@ -34,28 +34,38 @@ function setting(folder: vscode.WorkspaceFolder, project: Record<string, unknown
     return Object.hasOwn(project, name) ? project[name] : vscode.workspace.getConfiguration('ftpSync', folder.uri).get(name);
 }
 
-function secretKey(folder: vscode.WorkspaceFolder): string {
-    return 'ftpSync.password:' + folder.uri.toString();
-}
+type Endpoint = Pick<ConnectionConfig, 'host' | 'port' | 'user'>;
 
-export async function connection(folder: vscode.WorkspaceFolder, secrets: vscode.SecretStorage): Promise<ConnectionConfig> {
-    const project = await readProject(folder);
-    const get = (name: string) => setting(folder, project, name);
-    const host = get('host');
-    const port = get('port');
-    const user = get('user');
-    const password = (await secrets.get(secretKey(folder))) ?? get('password');
-    const secure = get('secure');
-    const remotePath = get('remotePath');
-    const ignore = get('ignore');
+function endpoint(folder: vscode.WorkspaceFolder, project: Record<string, unknown>): Endpoint {
+    const host = setting(folder, project, 'host');
+    const port = setting(folder, project, 'port');
+    const user = setting(folder, project, 'user');
     if (typeof host !== 'string' || !host.trim()) {
         throw new Error('Set ftpSync.host or initialize .vscode/ftp-sync.json first.');
     }
     if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error('ftpSync.port must be an integer between 1 and 65535.');
     }
-    if (typeof user !== 'string' || typeof password !== 'string' || /[\r\n\u0000]/.test(user + password)) {
-        throw new Error('FTP username and password must be single-line strings.');
+    if (typeof user !== 'string' || /[\r\n\u0000]/.test(user)) {
+        throw new Error('FTP username must be a single-line string.');
+    }
+    return { host: host.trim(), port, user };
+}
+
+function secretKey(folder: vscode.WorkspaceFolder, { host, port, user }: Endpoint): string {
+    return 'ftpSync.password:' + JSON.stringify([folder.uri.toString(), user, host.toLowerCase(), port]);
+}
+
+export async function connection(folder: vscode.WorkspaceFolder, secrets: vscode.SecretStorage): Promise<ConnectionConfig> {
+    const project = await readProject(folder);
+    const server = endpoint(folder, project);
+    const get = (name: string) => setting(folder, project, name);
+    const password = (await secrets.get(secretKey(folder, server))) ?? get('password');
+    const secure = get('secure');
+    const remotePath = get('remotePath');
+    const ignore = get('ignore');
+    if (typeof password !== 'string' || /[\r\n\u0000]/.test(password)) {
+        throw new Error('FTP password must be a single-line string.');
     }
     if (typeof secure !== 'boolean' || typeof remotePath !== 'string') {
         throw new Error('ftpSync.secure must be a boolean and ftpSync.remotePath must be a string.');
@@ -63,7 +73,7 @@ export async function connection(folder: vscode.WorkspaceFolder, secrets: vscode
     if (!Array.isArray(ignore) || !ignore.every(pattern => typeof pattern === 'string')) {
         throw new Error('ftpSync.ignore must be an array of strings.');
     }
-    return { host: host.trim(), port, user, password, secure, remotePath: normalizeRemoteRoot(remotePath), ignore };
+    return { ...server, password, secure, remotePath: normalizeRemoteRoot(remotePath), ignore };
 }
 
 function saveSetting(folder: vscode.WorkspaceFolder, project: Record<string, unknown>): boolean {
@@ -114,9 +124,12 @@ export async function initConfig(folder: vscode.WorkspaceFolder): Promise<void> 
 }
 
 export async function setPassword(folder: vscode.WorkspaceFolder, secrets: vscode.SecretStorage): Promise<void> {
+    const server = endpoint(folder, await readProject(folder));
+    const key = secretKey(folder, server);
     const value = await vscode.window.showInputBox({
         title: 'FTP Sync: Stored Password',
-        prompt: 'Enter the password for ' + folder.name + ', or submit an empty value to clear it.',
+        prompt: 'Enter the password for ' + server.user + '@' + server.host + ':' + server.port +
+            ', or submit an empty value to clear it.',
         password: true,
         ignoreFocusOut: true,
     });
@@ -124,9 +137,9 @@ export async function setPassword(folder: vscode.WorkspaceFolder, secrets: vscod
         return;
     }
     if (value) {
-        await secrets.store(secretKey(folder), value);
+        await secrets.store(key, value);
     } else {
-        await secrets.delete(secretKey(folder));
+        await secrets.delete(key);
     }
     void vscode.window.showInformationMessage(value ? 'FTP password stored.' : 'Stored FTP password cleared.');
 }

@@ -28,7 +28,7 @@ Search for **FTP Sync** in Settings, or run **FTP Sync: Initialize Project Confi
 | `ignore` | `["**/.git", "**/node_modules", ".vscode/ftp-sync.json"]` | Workspace-relative upload globs using `/` separators; a matching directory excludes its descendants |
 | `syncOnSave` | `false` | Upload saved workspace files automatically |
 
-Project values override VS Code settings one key at a time. Run **FTP Sync: Set or Clear Stored Password** to use VS Code SecretStorage. The stored password takes precedence over the project file and settings and is scoped to the workspace folder. Submit a blank value to clear it. Don't commit plaintext passwords. Use FTPS whenever possible: plain FTP does not encrypt credentials or transfers. FTPS is not SFTP.
+Project values override VS Code settings one key at a time. Run **FTP Sync: Set or Clear Stored Password** to use VS Code SecretStorage. The stored password takes precedence over the project file and settings and is scoped to the workspace folder and FTP username, host, and port. Submit a blank value to clear the password for the current endpoint. Don't commit plaintext passwords. Use FTPS whenever possible: plain FTP does not encrypt credentials or transfers. FTPS is not SFTP.
 
 ## Use
 
