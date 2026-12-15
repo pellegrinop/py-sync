@@ -467,7 +467,10 @@ class FTPUploader(FileSystemEventHandler):
         print(f"🚚 Moving remote: {remote_full_src} -> {remote_full_dest}")
         move = self._move_file if not event.is_directory else self._move
         if self._run_remote_change(move, remote_full_src, remote_full_dest) is False:
-            self.on_modified(FileModifiedEvent(event.dest_path))
+            if not event.is_synthetic or self._run_remote_change(
+                self._file_exists, remote_dir_dest, file_dest
+            ) is False:
+                self.on_modified(FileModifiedEvent(event.dest_path))
 
     def _move_file(self, ftp, source, destination):
         return self._move(ftp, source, destination, upload_if_missing=True)
