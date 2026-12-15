@@ -2,7 +2,6 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.6%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![lftp](https://img.shields.io/badge/dependency-lftp-orange.svg)](https://lftp.yar.ru/)
 
 A robust Python-based file synchronization tool that automatically uploads local file changes to an FTP server with intelligent conflict resolution capabilities. Perfect for web developers and automated deployment workflows.
 
@@ -24,33 +23,14 @@ A robust Python-based file synchronization tool that automatically uploads local
 ## System Requirements
 
 - **Python**: 3.6+
-- **System Dependencies**: `lftp` (The swiss army knife of FTP clients).
-- **Operating System**: 
-  - **Linux/macOS**: Native support.
-  - **Windows**: Install `lftp` via **WSL2** (recommended), **Cygwin**, or **MSYS2**.
+- **FTP Server**: Explicit FTPS (FTP over TLS) with a certificate trusted by Python.
+- **Operating System**: Linux, macOS, or Windows.
 
 ---
 
 ## Installation
 
-### 1. Install `lftp`
-
-**Ubuntu/Debian:**
-```bash
-sudo apt-get update && sudo apt-get install lftp
-```
-
-**macOS (Homebrew):**
-```bash
-brew install lftp
-```
-
-**Windows (WSL):**
-```bash
-sudo apt-get install lftp
-```
-
-### 2. Setup Python Environment
+### 1. Setup Python Environment
 
 ```bash
 # Create and activate virtual environment
@@ -64,7 +44,7 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Configure
+### 2. Configure
 
 Create a `sync_config.json` file in the root directory (use `config.example.json` as a template):
 
@@ -98,6 +78,12 @@ Create a `sync_config.json` file in the root directory (use `config.example.json
 Monitors files and uploads changes immediately.
 ```bash
 python sync.py
+```
+
+The watcher reuses its FTPS connection and reconnects when it is lost or has
+been idle for more than 60 seconds. To change the idle threshold:
+```bash
+python sync.py --idle-timeout 120
 ```
 
 ### Interactive Conflict Mode
