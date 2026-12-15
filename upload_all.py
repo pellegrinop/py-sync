@@ -9,6 +9,8 @@ import posixpath
 import sys
 from pathlib import Path
 
+from ftps import SessionReuseFTP_TLS
+
 FTP_OPERATION_ERRORS = (OSError, ValueError) + ftplib.all_errors
 
 
@@ -113,7 +115,7 @@ def upload_file(
     ftp = None
     connected = False
     try:
-        ftp = ftplib.FTP_TLS()
+        ftp = SessionReuseFTP_TLS()
         ftp.connect(host, port, timeout=30)
         connected = True
         ftp.login(username, password)
@@ -273,7 +275,7 @@ def main():
         if args.dry_run:
             ftp = None
         else:
-            ftp = ftplib.FTP_TLS()
+            ftp = SessionReuseFTP_TLS()
             ftp.connect(host, port, timeout=30)
             ftp.login(username, password)
             ftp.prot_p()

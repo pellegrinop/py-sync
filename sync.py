@@ -10,6 +10,8 @@ import json
 import fnmatch
 import ssl
 
+from ftps import SessionReuseFTP_TLS
+
 def load_config(config_path="sync_config.json"):
     """Load configuration from external JSON file"""
     try:
@@ -49,7 +51,7 @@ FTP_OPERATION_ERRORS = ftplib.all_errors + (ValueError,)
 
 
 def connect_ftp(timeout=30):
-    ftp = ftplib.FTP_TLS(context=ssl.create_default_context())
+    ftp = SessionReuseFTP_TLS(context=ssl.create_default_context())
     try:
         ftp.connect(FTP_HOST, int(FTP_PORT), timeout=timeout)
         ftp.login(FTP_USER, FTP_PASS)
