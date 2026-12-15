@@ -26,6 +26,14 @@ test('ignore patterns match dotfiles and paths below ignored directories', () =>
     assert.equal(ignored('app/src/index.ts'), false);
 });
 
+test('default upload ignores protect workspace settings and project config', () => {
+    const manifest = require('../package.json');
+    const ignored = ignoreMatcher(manifest.contributes.configuration.properties['ftpSync.ignore'].default);
+    assert.equal(ignored('.vscode'), true);
+    assert.equal(ignored('.vscode/settings.json'), true);
+    assert.equal(ignored('.vscode/ftp-sync.json'), true);
+});
+
 test('debounces rapid saves independently and does not overlap uploads of the same file', async () => {
     const saves = new SaveDebouncer(10);
     const actions = [];

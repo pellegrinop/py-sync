@@ -112,7 +112,7 @@ export async function initConfig(folder: vscode.WorkspaceFolder): Promise<void> 
             user: 'username',
             secure: true,
             remotePath: '/',
-            ignore: ['**/.git', '**/node_modules', '.vscode/ftp-sync.json'],
+            ignore: ['**/.git', '**/node_modules', '.vscode/**'],
             syncOnSave: false,
         }, null, 2) + '\n'),
         ignoreIfExists: true,
