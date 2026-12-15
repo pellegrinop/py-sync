@@ -8,6 +8,7 @@ import argparse
 import difflib
 import json
 import fnmatch
+import re
 import ssl
 
 from ftps import SessionReuseFTP_TLS
@@ -147,8 +148,34 @@ class FTPUploader(FileSystemEventHandler):
             except ftplib.error_perm:
                 ftp.cwd(target)
 
+    def _listed_directories(self, ftp):
+        directories = set()
+
+        def add_directory(line):
+            # MLSD can report the target type of a symlink. Only trust Unix LIST directory entries.
+            match = re.fullmatch(
+                r"d[rwxstST-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+\d+\s+\S+\s+\d+\s+\S+ (.+)",
+                line,
+            )
+            if match:
+                directories.add(match.group(1))
+
+        ftp.retrlines("LIST", add_directory)
+        return directories
+
     def _delete_tree(self, ftp, path):
-        directory = self._remote_path(path)
+        directory = posixpath.normpath(self._remote_path(path))
+        if directory == "/":
+            return
+        parent = "/"
+        for component in directory.strip("/").split("/"):
+            ftp.cwd(parent)
+            if component not in self._listed_directories(ftp):
+                return
+            parent = posixpath.join(parent, component)
+        self._delete_listed_directory(ftp, directory)
+
+    def _delete_listed_directory(self, ftp, directory):
         ftp.cwd(directory)
         try:
             entries = ftp.nlst()
@@ -156,6 +183,7 @@ class FTPUploader(FileSystemEventHandler):
             if not str(error).startswith("550"):
                 raise
             entries = []
+        directories = self._listed_directories(ftp) if entries else set()
         for entry in entries:
             name = posixpath.basename(entry.rstrip("/"))
             if not name or name in (".", ".."):
@@ -164,7 +192,9 @@ class FTPUploader(FileSystemEventHandler):
             try:
                 ftp.delete(child)
             except ftplib.error_perm:
-                self._delete_tree(ftp, child)
+                if name not in directories:
+                    raise
+                self._delete_listed_directory(ftp, child)
         ftp.cwd(posixpath.dirname(directory))
         ftp.rmd(directory)
 
